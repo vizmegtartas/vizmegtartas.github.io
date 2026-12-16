@@ -9,7 +9,14 @@ import { HUNGARY_BORDER_GEOJSON } from "./hungaryBorder.js";
 export class MapView {
   constructor(containerId, handlers) {
     this.handlers = handlers;
-    this.reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    this.reducedMotionQuery = window.matchMedia("(prefers-reduced-motion: reduce)");
+    this.reducedMotion = this.reducedMotionQuery.matches;
+    this.reducedMotionQuery.addEventListener("change", (e) => {
+      this.reducedMotion = e.matches;
+      if (this.clusterGroup) {
+        this.clusterGroup.options.animate = !this.reducedMotion;
+      }
+    });
     this.map = L.map(containerId, {
       center: [47.18, 19.45],
       zoom: 7,
@@ -92,6 +99,8 @@ export class MapView {
       maxClusterRadius: 34,
       spiderfyOnMaxZoom: true,
       showCoverageOnHover: false,
+      animate: !this.reducedMotion,
+      animateAddingMarkers: false,
     });
     this.map.addLayer(this.clusterGroup);
 

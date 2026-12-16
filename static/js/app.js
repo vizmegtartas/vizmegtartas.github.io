@@ -42,6 +42,7 @@ const state = {
   },
   activeTab: "events",
   selectedEventId: null,
+  lastTriggerEl: null,
 };
 
 const dom = {
@@ -159,6 +160,13 @@ function setBasemapUi(name) {
   }
 }
 
+function syncPanelInert() {
+  if (!dom.panelScroll || !dom.sidePanel) return;
+  const isMobile = window.matchMedia("(max-width: 767.98px)").matches;
+  const isFull = dom.sidePanel.dataset.sheet === "full";
+  dom.panelScroll.inert = isMobile && !isFull;
+}
+
 function setMobileView(viewName) {
   const isFull = viewName === "list";
   if (dom.sidePanel) {
@@ -167,6 +175,7 @@ function setMobileView(viewName) {
   if (dom.sheetHandle) {
     dom.sheetHandle.setAttribute("aria-expanded", isFull ? "true" : "false");
   }
+  syncPanelInert();
   if (mapView) {
     requestAnimationFrame(() => mapView.invalidateSize());
   }
@@ -208,11 +217,16 @@ function syncTypeChips() {
 function switchTab(tabName) {
   state.activeTab = tabName === "news" ? "news" : "events";
   const isEvents = state.activeTab === "events";
+  const supportsFocusGroup = Object.hasOwn(HTMLElement.prototype, "focusGroup");
 
   dom.tabEvents.setAttribute("aria-selected", isEvents ? "true" : "false");
   dom.tabNews.setAttribute("aria-selected", !isEvents ? "true" : "false");
   dom.tabEvents.toggleAttribute("focusgroupstart", isEvents);
   dom.tabNews.toggleAttribute("focusgroupstart", !isEvents);
+  if (!supportsFocusGroup) {
+    dom.tabEvents.tabIndex = isEvents ? 0 : -1;
+    dom.tabNews.tabIndex = !isEvents ? 0 : -1;
+  }
 
   if (isEvents) {
     dom.panelEvents.removeAttribute("hidden");
@@ -297,7 +311,15 @@ function renderEventsList(features) {
       state.filters.vizig === "ADUVIZIG"
         ? "Az ADUVIZIG nyilvános portálján a 2025–2026-os időszakban nem szerepelt konkrét vízvisszatartási akció."
         : "A megadott szűrőkkel nincs megjeleníthető térképi beavatkozás.";
-    dom.eventsList.append(el("div", "empty-state", msg));
+    const empty = el("div", "empty-state");
+    empty.append(el("p", "", msg));
+    if (hasActiveFilters()) {
+      const clearBtn = el("button", "btn-text", "Szűrők törlése");
+      clearBtn.type = "button";
+      clearBtn.addEventListener("click", resetAllFilters);
+      empty.append(clearBtn);
+    }
+    dom.eventsList.append(empty);
     return;
   }
 
@@ -350,6 +372,7 @@ function buildNewsCard(item) {
     link.href = dest;
     link.target = "_blank";
     link.rel = "noopener noreferrer";
+    link.setAttribute("aria-label", `Eredeti közlemény: ${item.title}`);
     card.append(link);
   }
 
@@ -361,9 +384,15 @@ function renderRegionalNewsList(items) {
   dom.tabNewsCount.textContent = String(items.length);
 
   if (items.length === 0) {
-    dom.newsList.append(
-      el("div", "empty-state", "A választott szűrőkkel nem található területi háttérhír."),
-    );
+    const empty = el("div", "empty-state");
+    empty.append(el("p", "", "A választott szűrőkkel nem található területi háttérhír."));
+    if (hasActiveFilters()) {
+      const clearBtn = el("button", "btn-text", "Szűrők törlése");
+      clearBtn.type = "button";
+      clearBtn.addEventListener("click", resetAllFilters);
+      empty.append(clearBtn);
+    }
+    dom.newsList.append(empty);
     return;
   }
 
@@ -461,6 +490,7 @@ function renderDossier(feature) {
       a.href = safeUrl;
       a.target = "_blank";
       a.rel = "noopener noreferrer";
+      a.setAttribute("aria-label", `Forrás megnyitása: ${src.source_name}`);
       card.append(a);
     }
     listWrap.append(card);
@@ -471,6 +501,12 @@ function renderDossier(feature) {
 function selectEvent(eventId, flyMap = true) {
   const feature = state.eventsById.get(eventId);
   if (!feature) return;
+  const active = document.activeElement;
+  if (active instanceof HTMLElement && dom.eventsList?.contains(active)) {
+    state.lastTriggerEl = active;
+  } else {
+    state.lastTriggerEl = null;
+  }
   if (dom.filtersPopover?.matches(":popover-open")) {
     dom.filtersPopover.hidePopover();
   }
@@ -481,6 +517,11 @@ function selectEvent(eventId, flyMap = true) {
     dom.dossierView.hidden = false;
     renderDossier(feature);
     if (dom.panelScroll) dom.panelScroll.scrollTop = 0;
+    const dossierHeading = dom.dossierContent?.querySelector(".dossier-title");
+    if (dossierHeading) {
+      dossierHeading.tabIndex = -1;
+      dossierHeading.focus({ preventScroll: true });
+    }
   }, "forward");
   setMobileView("list");
   if (flyMap && mapView) {
@@ -493,10 +534,17 @@ function selectEvent(eventId, flyMap = true) {
 
 function closeDossier() {
   state.selectedEventId = null;
+  const triggerEl = state.lastTriggerEl;
+  state.lastTriggerEl = null;
   withTransition(() => {
     dom.dossierView.hidden = true;
     dom.listTabsView.hidden = false;
     if (dom.panelScroll) dom.panelScroll.scrollTop = 0;
+    if (triggerEl?.isConnected) {
+      triggerEl.focus({ preventScroll: true });
+    } else {
+      dom.tabEvents?.focus({ preventScroll: true });
+    }
   }, "backward");
   if (mapView) mapView.clearSelection();
   syncUrlParams();
@@ -589,6 +637,8 @@ function setupTabsAccessibility() {
 
   // Progressive keyboard arrow fallback when focusgroup is unsupported (Firefox / Safari).
   if (!Object.hasOwn(HTMLElement.prototype, "focusGroup")) {
+    dom.tabEvents.tabIndex = state.activeTab === "events" ? 0 : -1;
+    dom.tabNews.tabIndex = state.activeTab === "news" ? 0 : -1;
     for (const [idx, tab] of tabs.entries()) {
       tab.addEventListener("keydown", (e) => {
         if (e.key === "ArrowRight" || e.key === "ArrowLeft") {
@@ -608,6 +658,7 @@ function setupTabsAccessibility() {
 async function init() {
   setupDialogEnhancements();
   setupTabsAccessibility();
+  syncPanelInert();
 
   const bundle = await client.loadInitialBundle();
   state.bundle = bundle;
@@ -719,8 +770,14 @@ async function init() {
   );
   dom.toggleRef.addEventListener("change", async () => {
     const checked = dom.toggleRef.checked;
-    const refData = checked ? await client.loadReferenceFacilities() : null;
-    mapView.setReferenceLayer(refData, checked);
+    try {
+      const refData = checked ? await client.loadReferenceFacilities() : null;
+      mapView.setReferenceLayer(refData, checked);
+    } catch (err) {
+      console.error(err);
+      dom.toggleRef.checked = false;
+      announce("A további tározók rétege nem tölthető be. Ellenőrizze a kapcsolatot, és próbálja újra.");
+    }
   });
 
   if (dom.layersPopover && dom.layersToggle) {
@@ -754,6 +811,7 @@ async function init() {
     }
   });
   window.addEventListener("resize", () => {
+    syncPanelInert();
     if (mapView) {
       requestAnimationFrame(() => mapView.invalidateSize());
     }
@@ -787,9 +845,24 @@ async function init() {
   }
 }
 
-init().catch((err) => {
-  console.error(err);
-  dom.eventsList.replaceChildren(
-    el("div", "empty-state", `Hiba történt az adatok betöltésekor: ${err.message}`),
-  );
-});
+function startApp() {
+  init().catch((err) => {
+    console.error(err);
+    const alertBox = el("div", "empty-state");
+    alertBox.setAttribute("role", "alert");
+    alertBox.append(
+      el(
+        "p",
+        "",
+        "Nem sikerült betölteni a térképadatokat. Ellenőrizze az internetkapcsolatot, és próbálja újra.",
+      ),
+    );
+    const retryBtn = el("button", "btn-text", "Újrapróbálás");
+    retryBtn.type = "button";
+    retryBtn.addEventListener("click", startApp);
+    alertBox.append(retryBtn);
+    dom.eventsList.replaceChildren(alertBox);
+  });
+}
+
+startApp();
